@@ -127,6 +127,11 @@ def make_payment_request(**args):
 		frappe.has_permission("Payment Request", "create", throw=True)
 		frappe.has_permission(args.dt, "read", args.dn, throw=True)
 
+	# Website checkout is authorized via `has_website_permission` above. Portal
+	# customers have no backend roles on Payment Request, so document writes made
+	# on their behalf must bypass the DocType permission checks.
+	is_website_payment = args.order_type == "Shopping Cart"
+
 	if not args.get("company"):
 		args.company = ref_doc.company
 	gateway_account = get_gateway_details(args) or frappe._dict()
@@ -151,17 +156,18 @@ def make_payment_request(**args):
 		return current_total
 
 	if existing_payment_request_amount:
-		if args.order_type == "Shopping Cart":
+		if is_website_payment:
 			if get_existing_payment_request_amount(
 				ref_doc, ["Initiated", "Partially Paid", "Payment Ordered", "Paid"]
 			):
 				grand_total = validate_and_calculate_grand_total(grand_total, existing_payment_request_amount)
 			else:
-				cancel_old_payment_requests(ref_doc.doctype, ref_doc.name)
+				cancel_old_payment_requests(ref_doc.doctype, ref_doc.name, ignore_permissions=True)
 		else:
 			grand_total = validate_and_calculate_grand_total(grand_total, existing_payment_request_amount)
 
-	draft_payment_request = frappe.db.get_value(
+	# Portal payments must not reuse a draft prepared by staff.
+	draft_payment_request = not is_website_payment and frappe.db.get_value(
 		"Payment Request",
 		{"reference_doctype": ref_doc.doctype, "reference_name": ref_doc.name, "docstatus": 0},
 	)
@@ -239,7 +245,7 @@ def make_payment_request(**args):
 				pr.insert(ignore_permissions=True)
 			pr.submit()
 
-	if args.order_type == "Shopping Cart":
+	if is_website_payment:
 		frappe.db.commit()
 		frappe.local.response["type"] = "redirect"
 		frappe.local.response["location"] = pr.get_payment_url()
